@@ -32,6 +32,7 @@ type program struct {
 	name   string
 	path   string
 	args   []string
+	stdin  io.Reader
 	stdout io.Writer
 	env    []string
 	cred   *syscall.Credential
@@ -42,6 +43,10 @@ type program struct {
 
 	// started, when set, is told each time the program is about to start, the first time and again.
 	started func()
+	// Private receivers can parse output without sending raw lines to the system log.
+	privateOutput io.Writer
+	dieWithDaemon bool
+	onStart       func(pid int)
 }
 
 // supervise runs p until ctx ends, starting it again whenever it stops.
@@ -50,18 +55,24 @@ func supervise(ctx context.Context, p program) { superviseTries(ctx, p, 0) }
 // superviseTries is supervise, but gives up once p has stopped soon after starting (within ranLong) tries
 // times in a row, and says whether it did; with tries 0 it never does.
 func superviseTries(ctx context.Context, p program, tries int) (gaveUp bool) {
-	wait := restartFirst
-	quick := 0
-	for ctx.Err() == nil {
+	return superviseReceiver(ctx, p.name, tries, func(ctx context.Context) error {
 		if p.started != nil {
 			p.started()
 		}
+		return runProgram(ctx, p)
+	})
+}
+
+func superviseReceiver(ctx context.Context, name string, tries int, run func(context.Context) error) bool {
+	wait := restartFirst
+	quick := 0
+	for ctx.Err() == nil {
 		start := time.Now()
-		err := runProgram(ctx, p)
+		err := run(ctx)
 		if ctx.Err() != nil {
 			return false
 		}
-		slog.Warn("streaming: a program stopped", "program", p.name, "after", time.Since(start).Round(time.Second), "err", err)
+		slog.Warn("streaming: a program stopped", "program", name, "after", time.Since(start).Round(time.Second), "err", err)
 		if time.Since(start) > ranLong {
 			wait, quick = restartFirst, 0
 		} else {
@@ -83,18 +94,30 @@ func superviseTries(ctx context.Context, p program, tries int) (gaveUp bool) {
 // on the network before it is killed.
 func runProgram(ctx context.Context, p program) error {
 	cmd := exec.CommandContext(ctx, p.path, p.args...)
-	cmd.Stdout = p.stdout
+	cmd.Stdin, cmd.Stdout = p.stdin, p.stdout
 	// The daemon's environment less a certificate authority of the owner's own (lib/ownca): these take in
 	// what any phone on the network sends, and what they reach out to (Spotify's servers) is vouched for
 	// by the public roots alone, as it is for add-ons.
 	cmd.Env = append(ownca.Environ(), p.env...)
-	if p.cred != nil {
+	if p.cred != nil || p.dieWithDaemon {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: p.cred}
+		if p.dieWithDaemon {
+			cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+		}
 	}
 	cmd.Stderr = &logLines{name: p.name, keep: p.keep, see: p.see}
+	if p.privateOutput != nil {
+		cmd.Stdout, cmd.Stderr = p.privateOutput, p.privateOutput
+	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 3 * time.Second
-	return cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if p.onStart != nil {
+		p.onStart(cmd.Process.Pid)
+	}
+	return cmd.Wait()
 }
 
 // receiverUser is who the receivers run as: they take in what any phone on the network sends, and

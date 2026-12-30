@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,7 +18,7 @@ import (
 // streamingSection is the device as a speaker other apps play to, under its own name: AirPlay and
 // Spotify Connect where the device has them (feature/streaming), and DLNA on every device
 // (feature/dlna).
-func streamingSection(w http.ResponseWriter, token string) {
+func streamingSection(ctx context.Context, w http.ResponseWriter, token string) {
 	c := config.Get().Streaming
 	checked := func(on bool) string {
 		if on {
@@ -34,9 +35,20 @@ func streamingSection(w http.ResponseWriter, token string) {
 	 <p><label><input type="checkbox" name="airplay" value="yes" style="width:auto"%s> %s</label></p>
 	 <p><label><input type="checkbox" name="spotify" value="yes" style="width:auto"%s> %s</label></p>`,
 			checked(c.AirPlay), tr("web_streaming_airplay"), checked(c.Spotify), tr("web_streaming_spotify"))
-		if at := streaming.SpotifyRefusedAt(); c.Spotify && !at.IsZero() && time.Since(at) < 24*time.Hour {
+		if at := streaming.SpotifyRefusedAt(); c.Spotify && c.Backend() == config.SpotifyLibrespot && !at.IsZero() && time.Since(at) < 24*time.Hour {
 			fmt.Fprintf(w, `
 	 <p class="note bad">%s</p>`, tr("web_streaming_spotify_refused"))
+		}
+		if streaming.SoloistSupported() {
+			fmt.Fprintf(w, `<p><label for="spotifybackend">%s</label><select id="spotifybackend" name="spotifybackend">`, tr("web_streaming_spotify_backend"))
+			for _, backend := range []string{config.SpotifyLibrespot, config.SpotifySoloist} {
+				selected := ""
+				if c.Backend() == backend {
+					selected = " selected"
+				}
+				fmt.Fprintf(w, `<option value="%s"%s>%s</option>`, backend, selected, backend)
+			}
+			fmt.Fprint(w, `</select></p>`)
 		}
 		// Quality and Normalize do nothing without Spotify Connect: the page leaves them out while its
 		// box is not ticked (.spotifyonly, tabs.go).
@@ -64,12 +76,15 @@ func streamingSection(w http.ResponseWriter, token string) {
 	fmt.Fprintf(w, `
 	 <p><label><input type="checkbox" name="dlna" value="yes" style="width:auto"%s> %s</label></p>
 	 <p class="note">%s`, checked(c.DLNA), tr("web_streaming_dlna"), tr("web_streaming_anyone_can_play"))
-	if streaming.Here {
+	if streaming.Here && c.Backend() == config.SpotifyLibrespot {
 		fmt.Fprintf(w, ` %s`, tr("web_streaming_spotify_keeps_login"))
 	}
 	fmt.Fprintf(w, `</p>
 	 <p class="note">%s</p>
 	 <p><button type="submit">%s</button></p></form>`, tr("web_streaming_new"), tr("web_save"))
+	if streaming.SoloistSupported() && c.Backend() == config.SpotifySoloist {
+		soloistSettings(ctx, w, token, streaming.GetSoloistStatus())
+	}
 	sectionClose(w)
 }
 
@@ -108,6 +123,11 @@ func saveStreaming(r *http.Request) string {
 	if streaming.Here {
 		if on("airplay") != config.Get().Streaming.AirPlay {
 			streaming.Get().SetAirPlay(on("airplay"))
+		}
+		if backend := r.PostFormValue("spotifybackend"); backend != "" && backend != config.Get().Streaming.Backend() {
+			if err := streaming.Get().SetSpotifyBackend(backend); err != nil {
+				return tr("web_streaming_could_not_save")
+			}
 		}
 		if on("spotify") != config.Get().Streaming.Spotify {
 			streaming.Get().SetSpotify(on("spotify"))

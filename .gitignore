@@ -22,3 +22,7 @@ build/
 
 # Built vendor-wake bionic helper binary: never committed.
 tools/vendorwake/out/
+
+# Optional generated open-source Soloist support for ARMv7 release builds.
+/echod/internal/feature/streaming/soloist-support-armhf.tar.gz
+/echod/internal/feature/streaming/soloist_support_generated.go

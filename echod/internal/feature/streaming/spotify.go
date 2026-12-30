@@ -394,8 +394,14 @@ func runSpotifyReceiver(ctx context.Context, name string) {
 		slog.Error("streaming: Spotify's audio pipe failed", "err", err)
 		return
 	}
-	defer r.Close()
-	defer w.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		r.Close()
+		w.Close()
+		workers.Wait()
+	}()
 	spotifyPipe.Store(r)
 	defer spotifyPipe.Store(nil)
 	cred := receiverCred()
@@ -418,7 +424,11 @@ func runSpotifyReceiver(ctx context.Context, name string) {
 		slog.Warn("streaming: writing Spotify's event program failed; no song names", "err", err)
 	} else {
 		handTo(cred, events)
-		safe.Go("spotify events", func() { readSpotifyEvents(ctx, events, one, app) })
+		workers.Add(1)
+		safe.Go("spotify events", func() {
+			defer workers.Done()
+			readSpotifyEvents(ctx, events, one, app)
+		})
 	}
 	cache := spotifyCache()
 	_ = os.MkdirAll(cache, 0o700)
@@ -426,7 +436,11 @@ func runSpotifyReceiver(ctx context.Context, name string) {
 	handTo(cred, cache)
 	audio := &pipe{File: r}
 	args, level := spotifyArgs(name, cache, script, volume, config.Get().Streaming)
-	safe.Go("spotify audio", func() { pump(ctx, home.SpotifyName, audio, level, spotifyStarts) })
+	workers.Add(1)
+	safe.Go("spotify audio", func() {
+		defer workers.Done()
+		pump(ctx, home.SpotifyName, audio, level, spotifyStarts)
+	})
 	supervise(ctx, program{
 		name:   "librespot",
 		path:   librespotPath,

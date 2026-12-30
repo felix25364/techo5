@@ -23,6 +23,7 @@ var notWrapped = map[string]string{
 	"feature/detect/clipsend.go:clientFor":                       "owner-pinned certificate; uploads private audio",
 	"feature/portal/detect.go:newChecker":                        "captive-portal detection must see the network's real certificate",
 	"feature/assistant/web.go:pageClient":                        "public web pages only; the switch is for servers at home",
+	"feature/streaming/soloist_install.go:downloadSoloist":       "Spotify executable downloads require public certificate verification",
 	"feature/vendorwake/rangefeed/httprange.go:newHTTPTransport": "plain http:// only (no TLS), created per job",
 	"update/own.go:ownClient":                                    "plain http:// to the owner's own network only (no TLS); its https side is publicTransport, which never takes the switch",
 }

@@ -101,7 +101,13 @@ func (l *level) gain() float64 {
 // one, scales every sample (Spotify's, which undoes librespot's own volume); nil leaves them as sent.
 // starts, when there is one, counts the times the sender starts to play (AirPlay's).
 func pump(ctx context.Context, name string, r *pipe, lv *level, starts *startCount) {
+	pumpWhen(ctx, name, r, lv, starts, nil, nil)
+}
+
+func pumpWhen(ctx context.Context, name string, r *pipe, lv *level, starts *startCount, playing func() bool, willPlay func()) {
 	buf := make([]byte, 16384)
+	var aside bool
+	var asideAt uint64
 	for ctx.Err() == nil {
 		n, into, err := r.take(buf, time.Time{})
 		if err != nil {
@@ -116,11 +122,17 @@ func pump(ctx context.Context, name string, r *pipe, lv *level, starts *startCou
 		// inside one would have every sample after it out of step, which is loud static (techo5-dot#120).
 		skip := min((audioFrame-into)%audioFrame, n)
 		lv.passed(skip)
-		if n == skip {
+		if playing != nil && aside && starts.count() != asideAt {
+			aside = false
+		}
+		if n == skip || playing != nil && (!playing() || aside) {
 			continue
 		}
 		src := &pipeSource{f: r, pending: append([]byte(nil), buf[skip:n]...), lv: lv, done: make(chan struct{})}
 		slog.Info("streaming: audio arrived", "from", name)
+		if willPlay != nil {
+			willPlay()
+		}
 		play(name, src, audioRate, audioChannels)
 		select {
 		case <-ctx.Done():
@@ -138,6 +150,9 @@ func pump(ctx context.Context, name string, r *pipe, lv *level, starts *startCou
 		if !src.wentQuiet() {
 			at := starts.count()
 			drain(ctx, r, buf, lv, func() bool { return starts.count() != at })
+			if playing != nil {
+				aside, asideAt = true, at
+			}
 		}
 	}
 }

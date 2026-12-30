@@ -706,9 +706,12 @@ HTTP.
   too, and Stop pauses the phone as well. AirPlay 2 gives the device no way back to the phone: next and
   previous on the device do nothing, and a pause on the device stops the stream there while the phone
   keeps playing until it is paused too. The phone's volume still reaches the device. The same goes for
-  Spotify Connect, and for an AirPlay app that gives the device no way back to it. Anyone on the
-  same network can play to the device while one is on, as with any AirPlay or Spotify speaker, and
-  Spotify Connect keeps the login a phone hands it until it is turned off.
+  Spotify Connect with librespot, and for an AirPlay app that gives the device no way back to it.
+  Linux ARMv7 devices also offer the optional [Soloist backend](spotify-soloist.md) under
+  **Spotify backend** in Setup and Home Assistant, with transport controls from the device.
+  Anyone on the same network can play to the device while one is on, as with any AirPlay or Spotify speaker.
+  Librespot keeps the login until Spotify Connect is turned off. Soloist keeps its login and API key
+  until you confirm **Forget Spotify account** in Setup.
 
   If Spotify Connect shows up in the Spotify app and connects but skips every track, and the log has
   `error audio key 0 1`, Spotify is refusing librespot (the open-source player behind it) the key to

@@ -26,13 +26,13 @@ func TestStreamingSectionSpotifyRefusedNote(t *testing.T) {
 	want := `<p class="note bad">` + tr("web_streaming_spotify_refused") + `</p>`
 
 	t.Cleanup(streaming.SetSpotifyRefusedAtForTests(time.Time{}))
-	s := drawn(func(w *httptest.ResponseRecorder) { streamingSection(w, "tok") })
+	s := drawn(func(w *httptest.ResponseRecorder) { streamingSection(t.Context(), w, "tok") })
 	if strings.Contains(s, want) {
 		t.Errorf("refusal note shown when SpotifyRefusedAt is zero:\n%s", s)
 	}
 
 	streaming.SetSpotifyRefusedAtForTests(time.Now().Add(-time.Hour))
-	s = drawn(func(w *httptest.ResponseRecorder) { streamingSection(w, "tok") })
+	s = drawn(func(w *httptest.ResponseRecorder) { streamingSection(t.Context(), w, "tok") })
 	if !strings.Contains(s, want) {
 		t.Errorf("refusal note missing when SpotifyRefusedAt is recent:\n%s", s)
 	}
@@ -44,7 +44,7 @@ func TestStreamingSectionSpotifyRefusedNote(t *testing.T) {
 	}
 
 	streaming.SetSpotifyRefusedAtForTests(time.Now().Add(-25 * time.Hour))
-	s = drawn(func(w *httptest.ResponseRecorder) { streamingSection(w, "tok") })
+	s = drawn(func(w *httptest.ResponseRecorder) { streamingSection(t.Context(), w, "tok") })
 	if strings.Contains(s, want) {
 		t.Errorf("refusal note shown when SpotifyRefusedAt is older than 24 hours:\n%s", s)
 	}
@@ -53,7 +53,7 @@ func TestStreamingSectionSpotifyRefusedNote(t *testing.T) {
 	if err := config.Set().Streaming().Spotify(false); err != nil {
 		t.Fatal(err)
 	}
-	s = drawn(func(w *httptest.ResponseRecorder) { streamingSection(w, "tok") })
+	s = drawn(func(w *httptest.ResponseRecorder) { streamingSection(t.Context(), w, "tok") })
 	if strings.Contains(s, want) {
 		t.Errorf("refusal note shown when Spotify Connect is off:\n%s", s)
 	}

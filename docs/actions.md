@@ -4069,3 +4069,15 @@ data:
   args: '{"to": "3"}'
 response_variable: answer
 ```
+
+## Set the Spotify Soloist API key
+
+On a Linux ARMv7 device, call `esphome.<device>_soloist_set_api_key` with
+`api_key` as a string after installing the Soloist runtime. The device must
+have an authenticated, encrypted native ESPHome connection. The action
+replaces that device’s key and preserves its paired account files.
+
+Home Assistant can retain action inputs in scripts, traces or logs. Enter the
+key when you run a script and check your trace and logging settings. See the
+Soloist guide for an example that provisions explicitly selected devices one
+at a time where Spotify permits key reuse. [Soloist provisioning](spotify-soloist.md#home-assistant)

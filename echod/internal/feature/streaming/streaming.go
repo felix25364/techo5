@@ -1,29 +1,19 @@
-// Package streaming makes the device a speaker other apps play to: AirPlay, from an iPhone, iPad or
-// Mac (shairport-sync), and Spotify Connect, from the Spotify app (librespot). Each is a switch, off on
-// a new device, in Home Assistant, on the settings screen and on the setup page.
+// Package streaming makes the device a speaker for AirPlay (shairport-sync)
+// and Spotify Connect. Spotify defaults to librespot, with an optional Soloist
+// runtime on Linux ARMv7. Setup and Home Assistant offer the receiver switches.
 //
-// Both programs are found on the network by avahi, which runs only while one of them is on; the
-// daemon's own announcements (ESPHome, Sendspin) go on beside it. Each program hands the daemon raw
-// audio on its standard output, which plays as a received track, as a phone over Bluetooth does: a
-// voice turn ducks or pauses it, an alarm sounds over it, and whatever is started last has the
-// speaker. Each is restarted if it stops, after a pause that grows while it keeps stopping.
+// Avahi advertises AirPlay and librespot. Soloist advertises itself and sends
+// PCM through a private PipeWire server. Each receiver uses the media player's
+// received-track pipeline and is restarted after unexpected exits.
 //
-// A pause, a play and a skip on the device reach an AirPlay sender over DACP, its remote control
-// (dacp.go), so the phone pauses with the speaker and the track stays paused on the screen: until half
-// an hour after the phone ends its session, if it does not play again (airplayKeptFor). A pause on the
-// phone shows there too. Spotify Connect has no such way back, nor has an AirPlay sender whose session
-// names none: a pause on the device stops its track, and the phone plays on to a speaker that drops
-// what it sends until it goes quiet.
-//
-// Where the image carries it, AirPlay is AirPlay 2 (airplay.go), which an iPhone can group with other speakers;
-// otherwise, or when it will not start, it is the classic receiver, which plays on its own.
-//
-// AirPlay has been tried with an iPhone on a Show: playing, pausing and skipping from either end, and
-// stopping. Spotify Connect has been tried on a Show as well.
+// AirPlay senders can receive transport commands over DACP, and Soloist takes
+// them over its loopback WebSocket. A pause here stops the received track when
+// the sender has no control path, as with librespot.
 package streaming
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"sync"
@@ -37,6 +27,7 @@ import (
 	"github.com/HuskerMinion/techo5/echod/internal/lib/hook"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/rootonly"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/safe"
+	"github.com/HuskerMinion/techo5/echod/internal/lib/seccheck"
 )
 
 func init() {
@@ -64,14 +55,16 @@ const runDir = "/run/techo5-streaming"
 
 type Feature struct {
 	airplay, spotify *esphome.Switch
+	spotifyBackend   *esphome.Select
 	airplay2         *esphome.Switch // where the image carries AirPlay 2 (Has2)
 	airplayVolume    *esphome.Switch // AirPlay sets the volume (airplayvolume.go)
 
-	mu      sync.Mutex
-	running context.CancelFunc // what runs for the switches as they were last settled
-	done    chan struct{}      // closed once what running stops has stopped
-	wanted  wanted             // the switches and Spotify's choices, as last settled
-	wake    chan struct{}
+	soloistOp sync.Mutex
+	mu        sync.Mutex
+	running   context.CancelFunc // what runs for the switches as they were last settled
+	done      chan struct{}      // closed once what running stops has stopped
+	wanted    wanted             // the switches and Spotify's choices, as last settled
+	wake      chan struct{}
 
 	// Changed fires when a switch changes; listeners must not block.
 	Changed hook.Hook[struct{}]
@@ -91,6 +84,16 @@ func build() *Feature {
 		Base:      esphome.Base{ObjectID: "spotify_connect", Name: "Spotify Connect", Icon: "mdi:spotify", Category: esphome.CategoryConfig},
 		OnCommand: f.SetSpotify,
 	}
+	f.spotifyBackend = &esphome.Select{
+		Base:    esphome.Base{ObjectID: "spotify_backend", Name: "Spotify backend", Icon: "mdi:spotify", Category: esphome.CategoryConfig},
+		Options: []string{config.SpotifyLibrespot, config.SpotifySoloist},
+		OnCommand: func(v string) {
+			if err := f.SetSpotifyBackend(v); err != nil {
+				slog.Warn("streaming: Spotify backend selection failed", "err", err)
+				f.spotifyBackend.Set(config.Get().Streaming.Backend())
+			}
+		},
+	}
 	f.airplay2 = &esphome.Switch{
 		Base:      esphome.Base{ObjectID: "airplay_2", Name: "AirPlay 2", Icon: "mdi:speaker-multiple", Category: esphome.CategoryConfig},
 		OnCommand: f.SetAirPlay2,
@@ -107,10 +110,15 @@ func (f *Feature) Name() string { return "streaming" }
 // Entities are the switches; AirPlay 2's only where the image carries it, since elsewhere it could only
 // ever be on and do nothing. AirPlay sets the volume follows AirPlay.
 func (f *Feature) Entities() []esphome.Entity {
+	entities := []esphome.Entity{f.airplay}
 	if Has2() {
-		return []esphome.Entity{f.airplay, f.airplay2, f.airplayVolume, f.spotify}
+		entities = append(entities, f.airplay2)
 	}
-	return []esphome.Entity{f.airplay, f.airplayVolume, f.spotify}
+	entities = append(entities, f.airplayVolume, f.spotify)
+	if SoloistSupported() {
+		entities = append(entities, f.spotifyBackend)
+	}
+	return entities
 }
 
 // Has2 is whether this image carries AirPlay 2: its receiver and nqptp. Whether it runs is up to the
@@ -129,11 +137,28 @@ func (f *Feature) Restore(c config.Config) {
 	f.airplay2.Set(!c.Streaming.AirPlayClassic)
 	f.airplayVolume.Set(c.Streaming.AirPlaySetsVolume)
 	f.spotify.Set(c.Streaming.Spotify)
+	f.spotifyBackend.Set(c.Streaming.Backend())
 }
 
 // SetAirPlay and SetSpotify are the switches, from Home Assistant, the screen or the setup page.
 func (f *Feature) SetAirPlay(on bool) { f.set(f.airplay, on, config.Set().Streaming().AirPlay) }
 func (f *Feature) SetSpotify(on bool) { f.set(f.spotify, on, config.Set().Streaming().Spotify) }
+
+func (f *Feature) SetSpotifyBackend(v string) error {
+	if v == config.SpotifySoloist && !SoloistSupported() {
+		return errors.New("Soloist requires Linux ARMv7")
+	}
+	if err := config.Set().Streaming().SpotifyBackend(v); err != nil {
+		return err
+	}
+	f.spotifyBackend.Set(v)
+	f.Changed.Emit(struct{}{})
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
 
 // SetAirPlay2 is the AirPlay 2 switch: off keeps AirPlay to the classic receiver, which plays on its own
 // rather than in a group. AirPlay starts again on the one chosen.
@@ -180,8 +205,7 @@ func (f *Feature) set(s *esphome.Switch, on bool, save func(bool) error) {
 	}
 }
 
-// Installed is whether this image carries what the switches start: an older image, or one built
-// without them, offers the switches but cannot keep them.
+// Installed reports the receivers supplied by the image: AirPlay and librespot.
 func Installed() (airplay, spotify bool) {
 	have := func(p string) bool { _, err := os.Stat(p); return err == nil }
 	return have(avahiPath) && (have(shairportPath) || have(shairport2Path) && have(nqptpPath)),
@@ -193,7 +217,23 @@ func (f *Feature) Run(ctx context.Context) error {
 	// A daemon that stopped with AirPlay 2's senders let in (airplay2_door.go) left them so: they are let
 	// in again only while its receiver runs.
 	airplay2Door(false)
-	defer f.stop()
+	if SoloistSupported() {
+		f.soloistOp.Lock()
+		clearSoloistFirewall()
+		if rootonly.Dir(runDir) {
+			_ = os.Remove("/" + seccheck.SoloistPortRecord)
+		}
+		clearSoloistRunDirs()
+		if err := sweepSoloistStaging(soloistDir()); err != nil {
+			slog.Warn("streaming: Soloist staging cleanup failed", "err", err)
+		}
+		f.soloistOp.Unlock()
+	}
+	defer func() {
+		f.soloistOp.Lock()
+		defer f.soloistOp.Unlock()
+		f.stop()
+	}()
 	for {
 		f.settle(ctx)
 		select {
@@ -210,14 +250,21 @@ type wanted struct {
 	airplay, spotify, airplayClassic, airplaySetsVolume bool
 	spotifyKbps                                         int
 	spotifyNormalize                                    bool
+	spotifyBackend                                      string
 }
+
+func (w wanted) soloist() bool { return w.spotify && w.spotifyBackend == config.SpotifySoloist }
+
+func (w wanted) librespot() bool { return w.spotify && !w.soloist() }
 
 // settle starts or stops the receivers, and avahi with them, to match the switches. Any change stops
 // everything and starts again what is wanted: the switches are seldom touched, and one start keeps the
 // order (avahi first) simple.
 func (f *Feature) settle(parent context.Context) {
+	f.soloistOp.Lock()
+	defer f.soloistOp.Unlock()
 	c := config.Get().Streaming
-	want := wanted{c.AirPlay, c.Spotify, c.AirPlayClassic, c.AirPlaySetsVolume, c.SpotifyKbps(), c.SpotifyNormalize}
+	want := wanted{c.AirPlay, c.Spotify, c.AirPlayClassic, c.AirPlaySetsVolume, c.SpotifyKbps(), c.SpotifyNormalize, c.Backend()}
 	f.mu.Lock()
 	same := want == f.wanted && (f.running != nil || (!want.airplay && !want.spotify))
 	f.mu.Unlock()
@@ -239,15 +286,17 @@ func (f *Feature) settle(parent context.Context) {
 	if want.airplay && !haveAirPlay {
 		slog.Error("streaming: AirPlay is on, but this image does not carry shairport-sync and avahi")
 	}
-	if want.spotify && !haveSpotify {
+	soloist := want.soloist()
+	if want.librespot() && !haveSpotify {
 		slog.Error("streaming: Spotify Connect is on, but this image does not carry librespot and avahi")
 	}
-	runAirPlay, runSpotify := want.airplay && haveAirPlay, want.spotify && haveSpotify
+	runAirPlay := want.airplay && haveAirPlay
+	runSpotify := want.librespot() && haveSpotify
 	ctx, cancel := context.WithCancel(parent)
 	f.mu.Lock()
 	f.running, f.wanted = cancel, want
 	f.mu.Unlock()
-	if !runAirPlay && !runSpotify {
+	if !runAirPlay && !runSpotify && !soloist {
 		return
 	}
 	// The receivers' configuration and the pipes their events come back on, which the daemon reads and
@@ -264,9 +313,19 @@ func (f *Feature) settle(parent context.Context) {
 	f.mu.Unlock()
 	safe.Go("streaming", func() {
 		defer close(done)
-		runGroup(ctx, name, runAirPlay, runSpotify)
+		var receivers sync.WaitGroup
+		if soloist {
+			// A previous daemon can have left librespot running after a crash.
+			// Clear it before starting Soloist, even without an avahi group.
+			leftovers()
+			receivers.Go(func() { runSoloist(ctx, name) })
+		}
+		if runAirPlay || runSpotify {
+			runGroup(ctx, name, runAirPlay, runSpotify)
+		}
+		receivers.Wait()
 	})
-	slog.Info("streaming: on", "airplay", runAirPlay, "spotify", runSpotify, "name", name)
+	slog.Info("streaming: on", "airplay", runAirPlay, "spotify", runSpotify || soloist, "spotify_backend", want.spotifyBackend, "name", name)
 }
 
 // stop ends whatever runs and waits for it to be gone, so a new avahi never starts beside one still

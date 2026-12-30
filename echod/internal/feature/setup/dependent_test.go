@@ -73,7 +73,7 @@ func TestSpotifyChoicesAreLeftOutWithoutSpotify(t *testing.T) {
 		t.Skip("this device does not offer Spotify Connect")
 	}
 	config.Use(filepath.Join(t.TempDir(), "state.json"))
-	s := drawn(func(w *httptest.ResponseRecorder) { streamingSection(w, "tok") })
+	s := drawn(func(w *httptest.ResponseRecorder) { streamingSection(t.Context(), w, "tok") })
 	needs(t, spotifyRule, s, `name="spotify" value="yes"`, `<div class="spotifyonly">`)
 	hides := s[strings.Index(s, `<div class="spotifyonly">`):]
 	hides = hides[:strings.Index(hides, `</div>`)]

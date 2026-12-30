@@ -1748,8 +1748,14 @@ var receiverControls sync.Map // name → func(Transport) func() bool
 // it took the command, and is called off the screen's and Home Assistant's goroutines, since the sender
 // is across the network. A track whose sender took a pause stays paused here, however long the sender
 // then sends nothing, until the sender plays again, it is stopped, or its receiver says the sender has
-// gone (ReceiverGone).
-func ReceiverControl(name string, ctl func(Transport) func() bool) { receiverControls.Store(name, ctl) }
+// gone (ReceiverGone). A nil control removes it.
+func ReceiverControl(name string, ctl func(Transport) func() bool) {
+	if ctl == nil {
+		receiverControls.Delete(name)
+		return
+	}
+	receiverControls.Store(name, ctl)
+}
 
 func receiverControl(name string) func(Transport) func() bool {
 	if ctl, ok := receiverControls.Load(name); ok {
@@ -1888,6 +1894,11 @@ func (p *Player) ReceiverGone(name string) {
 	if p.stream.stopPaused(name) {
 		slog.Info("a received track left paused by a sender that has gone is ended", "from", name)
 	}
+}
+
+// EndReceived ends the named receiver's track without stopping a source that took over.
+func (p *Player) EndReceived(name string) {
+	p.stream.stopIf(func(t *track, _ bool) bool { return t != nil && t.received && t.item == name }, EndStopped)
 }
 
 // ReceiverPaused is the sender of the received track named name pausing, or playing again, on its own

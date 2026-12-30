@@ -740,7 +740,7 @@ func (f *Feature) drawTab(ctx context.Context, w http.ResponseWriter, token, tab
 		speakerSection(w, token)
 		fmt.Fprintf(w, `<h3>%s</h3>`, tr("web_page_group_music"))
 		stationsSection(w, token)
-		streamingSection(w, token)
+		streamingSection(ctx, w, token)
 		bluetoothSection(w, token)
 		musicSection(ctx, w, token)
 		// A device that cannot hear has no Voice tab: the announcements it plays are set here.

@@ -1570,11 +1570,13 @@ func StartTime(proc string, pid int) (string, error) {
 	return f[19], nil
 }
 
-// phoneLine is the process and port the phone's TCP or TLS line says it listens on (feature/phone's
-// portRecord), or zeros, also when that process is gone: the one with its number now has to be the
-// daemon's user's and to have started when the record says.
-func phoneLine(env Env) (pid, port int) {
-	path := env.path("run/techo5/sip-port")
+// SoloistPortRecord is written by echod only after restricting the receiver's ZeroConf port.
+const SoloistPortRecord = "run/techo5-streaming/soloist-port"
+
+// recordedListener is the process and port recorded by echod. A PID reused
+// after the receiver stops cannot make its replacement's listener expected.
+func recordedListener(env Env, record string) (pid, port int) {
+	path := env.path(record)
 	if !trustedBenchPIDFile(env, path) {
 		return 0, 0
 	}
@@ -1584,29 +1586,53 @@ func phoneLine(env Env) (pid, port int) {
 	}
 	pid, err1 := strconv.Atoi(f[0])
 	port, err2 := strconv.Atoi(f[1])
-	if err1 != nil || err2 != nil || pid <= 0 || port <= 0 {
+	if err1 != nil || err2 != nil || pid <= 0 || port <= 0 || port > 65535 {
 		return 0, 0
 	}
 	if start, err := StartTime(env.path("proc"), pid); err != nil || start != f[2] {
 		return 0, 0
 	}
-	if !trustedOwner(env, env.path(fmt.Sprintf("proc/%d", pid))) {
-		return 0, 0
-	}
 	return pid, port
 }
 
-// isPhoneLine reports whether sock is the phone's own listener: the port the phone recorded, one the
-// kernel hands out, with every socket on it held by the process that recorded it.
 func isPhoneLine(env Env, sock procSocket, ephemeralFloor int) bool {
-	if sock.Port < ephemeralFloor || len(sock.Inodes) == 0 {
+	if sock.Port < ephemeralFloor {
 		return false
 	}
-	pid, port := phoneLine(env)
-	if port != sock.Port {
+	pid, port := recordedListener(env, "run/techo5/sip-port")
+	return port == sock.Port && trustedOwner(env, env.path(fmt.Sprintf("proc/%d", pid))) &&
+		holdsSockets(env.path("proc"), pid, sock.Inodes)
+}
+
+func isSoloistLine(env Env, sock procSocket, streamingUID int, hasStreamingUID bool) bool {
+	if !hasStreamingUID || !sock.HasUID || sock.UID != streamingUID {
 		return false
 	}
-	dir := env.path(fmt.Sprintf("proc/%d/fd", pid))
+	pid, port := recordedListener(env, SoloistPortRecord)
+	return port == sock.Port && holdsSockets(env.path("proc"), pid, sock.Inodes)
+}
+
+// ProcessListensTCP checks the port announced by a receiver against the
+// kernel's socket tables before echod installs a firewall exception.
+func ProcessListensTCP(proc string, pid, port int) bool {
+	tcp4, _, err4 := parseProcNetSockets(filepath.Join(proc, "net/tcp"), false, "0A")
+	tcp6, _, err6 := parseProcNetSockets(filepath.Join(proc, "net/tcp6"), true, "0A")
+	if err4 != nil || err6 != nil {
+		return false
+	}
+	for _, sock := range mergeSocketTables(tcp4, tcp6) {
+		if sock.Port == port {
+			return holdsSockets(proc, pid, sock.Inodes)
+		}
+	}
+	return false
+}
+
+func holdsSockets(proc string, pid int, inodes []string) bool {
+	if len(inodes) == 0 {
+		return false
+	}
+	dir := filepath.Join(proc, strconv.Itoa(pid), "fd")
 	fds, err := os.ReadDir(dir)
 	if err != nil {
 		return false
@@ -1617,7 +1643,7 @@ func isPhoneLine(env Env, sock procSocket, ephemeralFloor int) bool {
 			held[to] = true
 		}
 	}
-	for _, inode := range sock.Inodes {
+	for _, inode := range inodes {
 		if !held["socket:["+inode+"]"] {
 			return false
 		}
@@ -1657,7 +1683,8 @@ func allowedTCPPort(sock procSocket, env Env, ephemeralFloor int, streamingUID i
 			return true
 		}
 	}
-	return addonAllowsPort(addonPorts, "tcp", sock.Port) || isPhoneLine(env, sock, ephemeralFloor)
+	return addonAllowsPort(addonPorts, "tcp", sock.Port) || isPhoneLine(env, sock, ephemeralFloor) ||
+		isSoloistLine(env, sock, streamingUID, hasStreamingUID)
 }
 
 func allowedUDPPort(sock procSocket, ephemeralFloor int, hasTailnet bool, addonPorts []addonPortRange) bool {

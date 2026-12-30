@@ -1,11 +1,15 @@
 package config
 
+import "fmt"
+
 // Streaming is the device as a speaker other apps play to (feature/streaming): AirPlay from an
 // iPhone, iPad or Mac, and Spotify Connect from the Spotify app. Both are off on a new device: each
 // runs a program that listens on the network while it is on.
 type Streaming struct {
 	AirPlay bool `json:"airplay,omitempty"`
 	Spotify bool `json:"spotify,omitempty"`
+
+	SpotifyBackend string `json:"spotify_backend,omitempty"`
 
 	// AirPlayClassic keeps AirPlay to the classic receiver where the image also carries AirPlay 2
 	// (feature/streaming): for somebody whose group it will not play in step with. Off, so AirPlay 2, on a
@@ -81,4 +85,28 @@ func (w StreamingWriter) SpotifyBitrate(v int) error {
 
 func (w StreamingWriter) SpotifyNormalize(v bool) error {
 	return w.st.Update(func(c *Config) { c.Streaming.SpotifyNormalize = v })
+}
+
+const (
+	SpotifyLibrespot = "librespot"
+	SpotifySoloist   = "soloist"
+)
+
+// Backend also covers configurations saved before the backend selector existed.
+func (s Streaming) Backend() string {
+	if s.SpotifyBackend == SpotifySoloist {
+		return SpotifySoloist
+	}
+	return SpotifyLibrespot
+}
+
+func (w StreamingWriter) SpotifyBackend(v string) error {
+	switch v {
+	case SpotifyLibrespot:
+		v = ""
+	case SpotifySoloist:
+	default:
+		return fmt.Errorf("unknown Spotify backend")
+	}
+	return w.st.Update(func(c *Config) { c.Streaming.SpotifyBackend = v })
 }
